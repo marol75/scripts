@@ -1,0 +1,113 @@
+gdisk /dev/nvme0n1
+o (gpt)
+n
+/dev/nvme0n1p1 512M - ef00
+/dev/nvme0n1p2 8G - 8200
+/dev/nvme0n1p3 100% - 8300
+w
+
+gdisk /dev/sda
+o (gpt)
+n /dev/sda1 100% - 8300
+w
+
+cryptsetup --verify-passphrase -v luksFormat /dev/sda1
+cryptsetup open /dev/sda1 store
+mkfs.btrfs /dev/mapper/store
+# mount -t btrfs /dev/mapper/store /mnt
+
+mkfs.vfat -n BOOT /dev/nvme0n1p1
+
+cryptsetup luksFormat /dev/nvme0n1p2 --label lb_luks_swap
+cryptsetup luksOpen /dev/disk/by-label/lb_luks_swap swap
+mkswap /dev/mapper/swap -L lb_swap
+
+cryptsetup --verify-passphrase -v luksFormat /dev/nvme0n1p3
+cryptsetup open /dev/nvme0n1p3 disk
+
+mkfs.btrfs /dev/mapper/disk
+mount -t btrfs /dev/mapper/disk /mnt
+
+btrfs su cr /mnt/root
+btrfs su cr /mnt/home
+btrfs su cr /mnt/nix
+btrfs su cr /mnt/persist
+btrfs su cr /mnt/log
+
+mount -o subvol=root,compress=zstd,noatime /dev/mapper/disk /mnt 
+
+mkdir /mnt/home
+
+mount -o subvol=home,compress=zstd,noatime /dev/mapper/disk /mnt/home
+
+mkdir /mnt/nix
+
+mount -o subvol=nix,compress=zstd,noatime /dev/mapper/disk /mnt/nix
+
+mkdir /mnt/persist
+
+mount -o subvol=persist,compress=zstd,noatime /dev/mapper/disk /mnt/persist
+
+mkdir -p /mnt/var/log
+
+mount -o subvol=log,compress=zstd,noatime /dev/mapper/disk /mnt/var/log
+
+mkdir /mnt/storage
+# mount /dev/sda1 /mnt/store
+
+mkdir /mnt/boot
+
+mount /dev/nvme0n1p1 /mnt/boot
+
+nixos-generate-config --root /mnt
+
+vim /mnt/etc/nixos/hardware-configuration.nix
+
+# enable btrfs support by adding needed lines...
+
+ boot.supportedFilesystems = [ "btrfs" ];
+
+ fileSystems."/persist" =
+    { device = "/dev/disk/by-uuid/X";
+      fsType = "btrfs";
+      # enable noatime and zstd to the other subvolumes aswell
+      options = [ "subvol=persist" "compress=zstd" "noatime" ];
+      # to have a correct log order
+      neededForBoot = true;
+    };
+
+ fileSystems."/var/log" =
+    { device = "/dev/disk/by-uuid/X";
+      fsType = "btrfs";
+      # enable noatime and zstd to the other subvolumes aswell
+      options = [ "subvol=log" "compress=zstd" "noatime" ];
+      # to have a correct log order
+      neededForBoot = true;
+    };
+
+# enable encrypted swap:
+
+swapDevices = [{
+  device = "/dev/disk/by-label/lb_swap";
+  encrypted = {
+    enable = true;
+    label = "swap";
+    blkDev = "/dev/disk/by-label/lb_luks_swap";
+  };
+}];
+:x
+
+vim /mnt/etc/nixos/configuration.nix
+# copypaste nixocnfigcheatsheet
+:x
+
+cd /mnt/etc/nixos
+
+vim flake.nix
+vim home.nix
+:x
+
+nixos-install --flake /mnt/etc/nixos#marol
+
+nixos-enter --root /mnt -c 'passwd marol'
+reboot
